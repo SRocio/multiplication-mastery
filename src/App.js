@@ -1,29 +1,13 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { createClient } from '@supabase/supabase-js';
 import './App.css';
 
-const STORAGE_KEY = 'multiplication-mastery-data';
+const supabase = createClient(
+  process.env.REACT_APP_SUPABASE_URL,
+  process.env.REACT_APP_SUPABASE_ANON_KEY
+);
+
 const GRID_SIZE = 12;
-
-function loadData() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : { students: {} };
-  } catch { return { students: {} }; }
-}
-
-function saveData(data) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-}
-
-function getStudentData(data, name) {
-  if (!data.students[name]) {
-    data.students[name] = {
-      enabledFacts: {},
-      progress: {},
-    };
-  }
-  return data.students[name];
-}
 
 function factKey(a, b) { return `${a}x${b}`; }
 
@@ -40,23 +24,67 @@ function getMasteryLevel(prog) {
 }
 
 function App() {
-  const [data, setData] = useState(loadData);
+  const [students, setStudents] = useState([]);
   const [currentStudent, setCurrentStudent] = useState(null);
   const [screen, setScreen] = useState('studentSelect');
   const [newName, setNewName] = useState('');
+  const [loading, setLoading] = useState(true);
+  const saveTimer = useRef(null);
 
-  useEffect(() => { saveData(data); }, [data]);
+  useEffect(() => {
+    supabase.from('multiplication_mastery_students').select('*').order('created_at')
+      .then(({ data }) => {
+        setStudents(data || []);
+        setLoading(false);
+      });
+  }, []);
+
+  const student = currentStudent ? students.find(s => s.id === currentStudent) : null;
+  const studentData = student ? { enabledFacts: student.enabled_facts || {}, progress: student.progress || {} } : null;
+
+  const saveToSupabase = useCallback((id, updates) => {
+    clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => {
+      supabase.from('multiplication_mastery_students').update(updates).eq('id', id).then(() => {});
+    }, 500);
+  }, []);
 
   const updateStudent = useCallback((fn) => {
-    setData(prev => {
-      const next = JSON.parse(JSON.stringify(prev));
-      fn(getStudentData(next, currentStudent));
+    setStudents(prev => {
+      const next = prev.map(s => {
+        if (s.id !== currentStudent) return s;
+        const data = { enabledFacts: { ...s.enabled_facts }, progress: { ...s.progress } };
+        fn(data);
+        const updated = { ...s, enabled_facts: data.enabledFacts, progress: data.progress };
+        saveToSupabase(s.id, { enabled_facts: data.enabledFacts, progress: data.progress });
+        return updated;
+      });
       return next;
     });
-  }, [currentStudent]);
+  }, [currentStudent, saveToSupabase]);
 
-  const student = currentStudent ? getStudentData(data, currentStudent) : null;
+  const addStudent = async (name) => {
+    const { data } = await supabase.from('multiplication_mastery_students')
+      .insert({ name, enabled_facts: {}, progress: {} })
+      .select().single();
+    if (data) {
+      setStudents(prev => [...prev, data]);
+      setCurrentStudent(data.id);
+      setScreen('home');
+    }
+  };
+
+  const deleteStudent = async (id, name) => {
+    if (!window.confirm(`Remove ${name}? This can't be undone.`)) return;
+    await supabase.from('multiplication_mastery_students').delete().eq('id', id);
+    setStudents(prev => prev.filter(s => s.id !== id));
+  };
+
   const goHome = () => setScreen('home');
+
+  if (loading) {
+    return <div className="app"><div className="student-select"><h1>Multiplication Mastery</h1><p className="subtitle">Loading...</p></div></div>;
+  }
 
   if (screen === 'studentSelect') {
     return (
@@ -65,10 +93,13 @@ function App() {
           <h1>Multiplication Mastery</h1>
           <p className="subtitle">Choose a learner to get started</p>
           <div className="student-list">
-            {Object.keys(data.students).map(name => (
-              <button key={name} className="student-chip" onClick={() => { setCurrentStudent(name); setScreen('home'); }}>
-                {name}
-              </button>
+            {students.map(s => (
+              <div key={s.id} className="student-chip-wrap">
+                <button className="student-chip" onClick={() => { setCurrentStudent(s.id); setScreen('home'); }}>
+                  {s.name}
+                </button>
+                <button className="student-delete" onClick={() => deleteStudent(s.id, s.name)} title="Remove learner">×</button>
+              </div>
             ))}
           </div>
           <div className="new-student-form">
@@ -76,29 +107,12 @@ function App() {
               placeholder="New name..."
               value={newName}
               onChange={e => setNewName(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter' && newName.trim()) {
-                  setData(prev => {
-                    const next = { ...prev, students: { ...prev.students } };
-                    getStudentData(next, newName.trim());
-                    return next;
-                  });
-                  setCurrentStudent(newName.trim());
-                  setNewName('');
-                  setScreen('home');
-                }
-              }}
+              onKeyDown={e => { if (e.key === 'Enter' && newName.trim()) { addStudent(newName.trim()); setNewName(''); } }}
             />
             <button className="btn btn-primary" onClick={() => {
               if (!newName.trim()) return;
-              setData(prev => {
-                const next = { ...prev, students: { ...prev.students } };
-                getStudentData(next, newName.trim());
-                return next;
-              });
-              setCurrentStudent(newName.trim());
+              addStudent(newName.trim());
               setNewName('');
-              setScreen('home');
             }}>Add</button>
           </div>
         </div>
@@ -108,10 +122,8 @@ function App() {
 
   if (screen === 'home') {
     const items = [
-      { icon: '🎯', label: 'Fact Toggles', screen: 'factToggles' },
       { icon: '🔢', label: 'Skip Counting', screen: 'skipCounting' },
       { icon: '⬜', label: 'Array Builder', screen: 'arrayViz' },
-      { icon: '🔗', label: 'Relationships', screen: 'relationships' },
       { icon: '⚡', label: 'Quiz', screen: 'quiz' },
       { icon: '📊', label: 'Progress', screen: 'dashboard' },
     ];
@@ -121,8 +133,9 @@ function App() {
           <button className="back-btn" onClick={() => { setCurrentStudent(null); setScreen('studentSelect'); }}>
             ← Switch learner
           </button>
-          <h1>Hi, <span className="student-name">{currentStudent}</span>!</h1>
+          <h1>Hi, <span className="student-name">{student?.name}</span>!</h1>
         </div>
+        <FactTogglesBar student={studentData} updateStudent={updateStudent} onExpand={() => setScreen('factToggles')} />
         <div className="home-menu">
           {items.map(it => (
             <button key={it.screen} className="menu-card" onClick={() => setScreen(it.screen)}>
@@ -138,12 +151,36 @@ function App() {
   return (
     <div className="app">
       <button className="back-btn" onClick={goHome}>← Back</button>
-      {screen === 'factToggles' && <FactToggles student={student} updateStudent={updateStudent} />}
+      {screen === 'factToggles' && <FactToggles student={studentData} updateStudent={updateStudent} />}
       {screen === 'skipCounting' && <SkipCounting />}
       {screen === 'arrayViz' && <ArrayVisualizer />}
-      {screen === 'relationships' && <RelationshipTrainer student={student} />}
-      {screen === 'quiz' && <QuizMode student={student} updateStudent={updateStudent} />}
-      {screen === 'dashboard' && <Dashboard student={student} />}
+      {screen === 'quiz' && <QuizMode student={studentData} updateStudent={updateStudent} />}
+      {screen === 'dashboard' && <Dashboard student={studentData} />}
+    </div>
+  );
+}
+
+function FactTogglesBar({ student, updateStudent, onExpand }) {
+  const enabledCount = Object.values(student.enabledFacts).filter(Boolean).length;
+  const setPreset = (filter) => {
+    updateStudent(s => {
+      for (let a = 1; a <= GRID_SIZE; a++)
+        for (let b = 1; b <= GRID_SIZE; b++)
+          s.enabledFacts[factKey(a, b)] = filter(a, b);
+    });
+  };
+
+  return (
+    <div className="fact-toggles-bar">
+      <div className="fact-bar-top">
+        <span className="fact-bar-label">🎯 {enabledCount} facts enabled</span>
+        <div className="fact-bar-actions">
+          <button className="btn btn-sm btn-secondary" onClick={() => setPreset((a, b) => [0,1,2,5,10].includes(a) || [0,1,2,5,10].includes(b))}>Anchors</button>
+          <button className="btn btn-sm btn-secondary" onClick={() => setPreset(() => true)}>All</button>
+          <button className="btn btn-sm btn-secondary" onClick={() => setPreset(() => false)}>Clear</button>
+          <button className="btn btn-sm btn-primary" onClick={onExpand}>Edit Grid</button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -240,71 +277,67 @@ function FactToggles({ student, updateStudent }) {
 
 function SkipCounting() {
   const [by, setBy] = useState(2);
-  const [speed, setSpeed] = useState(1000);
-  const [playing, setPlaying] = useState(false);
-  const [currentIdx, setCurrentIdx] = useState(-1);
-  const timerRef = useRef(null);
-  const idxRef = useRef(0);
+  const [clicked, setClicked] = useState(new Set());
+  const [wrongFlash, setWrongFlash] = useState(null);
+  const [complete, setComplete] = useState(false);
 
   const maxVal = by * 12;
   const numbers = [];
   for (let i = 1; i <= maxVal; i++) numbers.push(i);
   const seq = [];
   for (let i = by; i <= maxVal; i += by) seq.push(i);
-  const highlights = new Set(seq);
 
-  const stopPlaying = useCallback(() => {
-    setPlaying(false);
-    setCurrentIdx(-1);
-    clearInterval(timerRef.current);
-  }, []);
+  const nextExpected = seq.find(n => !clicked.has(n)) || null;
 
-  useEffect(() => {
-    if (!playing) return;
-    idxRef.current = 0;
-    setCurrentIdx(seq[0]);
+  const handleClick = (n) => {
+    if (complete || clicked.has(n)) return;
+    if (n === nextExpected) {
+      const next = new Set(clicked);
+      next.add(n);
+      setClicked(next);
+      if (next.size === seq.length) setComplete(true);
+    } else {
+      setWrongFlash(n);
+      setTimeout(() => setWrongFlash(null), 600);
+    }
+  };
 
-    timerRef.current = setInterval(() => {
-      idxRef.current++;
-      if (idxRef.current >= seq.length) {
-        stopPlaying();
-        return;
-      }
-      setCurrentIdx(seq[idxRef.current]);
-    }, speed);
+  const reset = () => {
+    setClicked(new Set());
+    setComplete(false);
+    setWrongFlash(null);
+  };
 
-    return () => clearInterval(timerRef.current);
-  }, [playing, by, speed, seq, stopPlaying]);
+  useEffect(() => { reset(); }, [by]);
 
   return (
     <div>
       <h2 className="screen-title">Skip Counting</h2>
+      <p className="rw-subtitle">
+        Count by {by}s — tap the next number in the sequence!
+      </p>
       <div className="skip-counting-controls">
         <label style={{ fontWeight: 600 }}>Count by:</label>
-        <select value={by} onChange={e => { setBy(+e.target.value); stopPlaying(); }}
+        <select value={by} onChange={e => setBy(+e.target.value)}
           style={{ padding: '8px 12px', borderRadius: 'var(--radius-sm)', border: '2px solid var(--border)', fontWeight: 600, fontSize: '1rem', minHeight: 40 }}>
           {[2,3,4,5,6,7,8,9,10,11,12].map(n => <option key={n} value={n}>{n}s</option>)}
         </select>
-        <div className="speed-control">
-          <span style={{ fontSize: '0.85rem', fontWeight: 600 }}>Speed:</span>
-          <input type="range" min={300} max={2000} step={100} value={speed}
-            onChange={e => setSpeed(+e.target.value)} />
-        </div>
-        <button className={`btn btn-sm ${playing ? 'btn-accent' : 'btn-primary'}`}
-          onClick={() => { if (playing) stopPlaying(); else setPlaying(true); }}>
-          {playing ? 'Stop' : 'Play'}
-        </button>
+        <button className="btn btn-sm btn-secondary" onClick={reset}>Reset</button>
       </div>
+      {complete && (
+        <div className="skip-complete">You got them all!</div>
+      )}
       <div className="number-line">
         {numbers.map(n => {
-          const isHL = highlights.has(n);
-          const isCurrent = n === currentIdx;
-          const isPast = playing && isHL && currentIdx > 0 && n < currentIdx;
+          const isClicked = clicked.has(n);
+          const isWrong = wrongFlash === n;
+          let cls = 'number-dot';
+          if (isClicked) cls += ' sc-correct';
+          else if (isWrong) cls += ' sc-wrong';
           return (
-            <div key={n} className={`number-dot ${isCurrent ? 'highlighted' : isPast ? 'past' : ''}`}
-              style={!isHL && !isCurrent ? { opacity: 0.3, transform: 'scale(0.8)' } : {}}>
+            <button key={n} className={cls} onClick={() => handleClick(n)} disabled={isClicked}>
               {n}
-            </div>
+            </button>
           );
         })}
       </div>
@@ -320,20 +353,18 @@ function ArrayVisualizer() {
     <div>
       <h2 className="screen-title">Array Builder</h2>
       <div className="array-layout">
-        <div className="array-top-slider">
-          <span className="slider-value">{cols}</span>
+        <div className="array-col-area">
           <input type="range" min={1} max={12} value={cols}
             onChange={e => setCols(+e.target.value)}
-            className="big-slider" />
-          <span className="slider-end-label">Columns</span>
+            className="big-slider array-col-slider" />
+          <div className="slider-bubble">{cols}</div>
         </div>
         <div className="array-body">
-          <div className="array-left-slider">
-            <span className="slider-value">{rows}</span>
+          <div className="array-row-area">
             <input type="range" min={1} max={12} value={rows}
               onChange={e => setRows(+e.target.value)}
-              className="big-slider vertical-slider" />
-            <span className="slider-end-label">Rows</span>
+              className="big-slider array-row-slider" />
+            <div className="slider-bubble">{rows}</div>
           </div>
           <div className="array-display">
             <div className="array-grid" style={{ gridTemplateColumns: `repeat(${cols}, 28px)` }}>
@@ -347,99 +378,13 @@ function ArrayVisualizer() {
   );
 }
 
-function RelationshipTrainer({ student }) {
-  const [problem, setProblem] = useState(null);
-  const [answer, setAnswer] = useState('');
-  const [feedback, setFeedback] = useState(null);
-  const inputRef = useRef(null);
+const QUIZ_LENGTH = 8;
 
-  const generateProblem = useCallback(() => {
-    const strategies = [];
-    const enabled = [];
-    for (let a = 1; a <= GRID_SIZE; a++)
-      for (let b = 1; b <= GRID_SIZE; b++)
-        if (student.enabledFacts[factKey(a, b)]) enabled.push([a, b]);
-
-    if (enabled.length === 0) {
-      for (let a = 2; a <= GRID_SIZE; a++)
-        for (let b = 2; b <= GRID_SIZE; b++)
-          enabled.push([a, b]);
-    }
-
-    for (const [a, b] of enabled) {
-      if (a <= 6 && a * 2 <= GRID_SIZE) {
-        strategies.push({
-          type: 'Doubling',
-          known: [a, b],
-          question: [a * 2, b],
-          hint: `If ${a}×${b}=${a*b}, what's ${a*2}×${b}?`,
-          answer: a * 2 * b,
-        });
-      }
-      if (a !== b) {
-        strategies.push({
-          type: 'Commutative',
-          known: [a, b],
-          question: [b, a],
-          hint: `${a}×${b} = ${b}×${a}`,
-          prompt: `${b}×${a} = ?`,
-          answer: a * b,
-        });
-      }
-    }
-
-    if (strategies.length === 0) return;
-    const pick = strategies[Math.floor(Math.random() * strategies.length)];
-    setProblem(pick);
-    setAnswer('');
-    setFeedback(null);
-    setTimeout(() => inputRef.current?.focus(), 100);
-  }, [student]);
-
-  useEffect(() => { generateProblem(); }, [generateProblem]);
-
-  const checkAnswer = () => {
-    if (!problem || answer === '') return;
-    const correct = parseInt(answer) === problem.answer;
-    setFeedback(correct ? 'correct' : 'incorrect');
-    if (correct) {
-      setTimeout(generateProblem, 1200);
-    }
-  };
-
-  if (!problem) return <div className="screen-title">Enable some facts first!</div>;
-
-  return (
-    <div>
-      <h2 className="screen-title">Relationship Trainer</h2>
-      <div className="relationship-card">
-        <div className="strategy-label">{problem.type}</div>
-        <div className="known-fact">{problem.hint}</div>
-        <div className="question">{problem.prompt || `${problem.question[0]} × ${problem.question[1]} = ?`}</div>
-        <div className="answer-input">
-          <input
-            ref={inputRef}
-            type="number"
-            inputMode="numeric"
-            value={answer}
-            onChange={e => setAnswer(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && checkAnswer()}
-            placeholder="?"
-          />
-          <button className="btn btn-primary btn-sm" onClick={checkAnswer}>Check</button>
-        </div>
-        <div className={`feedback-msg ${feedback || ''}`}>
-          {feedback === 'correct' && '✓ Great job!'}
-          {feedback === 'incorrect' && `✗ It's ${problem.answer}. Try another!`}
-        </div>
-        {feedback === 'incorrect' && (
-          <button className="btn btn-sm btn-secondary" style={{ marginTop: 12 }} onClick={generateProblem}>
-            Next →
-          </button>
-        )}
-      </div>
-    </div>
-  );
+function quizMessage(correct, total) {
+  if (correct === total) return { emoji: '🏆', text: 'Perfect score!' };
+  if (correct >= total * 0.75) return { emoji: '🌟', text: 'Great work!' };
+  if (correct >= total * 0.5) return { emoji: '💪', text: 'Nice effort!' };
+  return { emoji: '🌱', text: 'Keep practicing!' };
 }
 
 function QuizMode({ student, updateStudent }) {
@@ -448,10 +393,13 @@ function QuizMode({ student, updateStudent }) {
   const [qIdx, setQIdx] = useState(0);
   const [answer, setAnswer] = useState('');
   const [results, setResults] = useState([]);
-  const [startTime, setStartTime] = useState(null);
+  const [feedback, setFeedback] = useState(null);
   const [elapsed, setElapsed] = useState(0);
   const inputRef = useRef(null);
-  const timerRef = useRef(null);
+  const questionStart = useRef(0);
+  const advanceTimer = useRef(null);
+
+  useEffect(() => () => clearTimeout(advanceTimer.current), []);
 
   const startQuiz = useCallback(() => {
     const enabled = [];
@@ -473,7 +421,7 @@ function QuizMode({ student, updateStudent }) {
       else learning.push([a, b]);
     }
 
-    const count = 8;
+    const count = QUIZ_LENGTH;
     const newCount = Math.min(Math.ceil(count * 0.3), learning.length);
     const knownCount = Math.min(count - newCount, mastered.length);
     const remaining = count - newCount - knownCount;
@@ -492,26 +440,31 @@ function QuizMode({ student, updateStudent }) {
     setQuestions(qs.length > 0 ? qs : shuffle(enabled).slice(0, count).map(([a,b]) => ({a,b})));
     setQIdx(0);
     setResults([]);
+    setAnswer('');
+    setFeedback(null);
     setPhase('playing');
-    setStartTime(Date.now());
+    questionStart.current = Date.now();
     setElapsed(0);
     setTimeout(() => inputRef.current?.focus(), 100);
   }, [student]);
 
+  // The timer counts up for the current question and pauses while feedback is showing
   useEffect(() => {
-    if (phase !== 'playing') return;
-    timerRef.current = setInterval(() => setElapsed(Date.now() - startTime), 100);
-    return () => clearInterval(timerRef.current);
-  }, [phase, startTime]);
+    if (phase !== 'playing' || feedback) return;
+    const id = setInterval(() => setElapsed(Date.now() - questionStart.current), 100);
+    return () => clearInterval(id);
+  }, [phase, feedback, qIdx]);
 
   const submitAnswer = () => {
-    if (answer === '' || !questions[qIdx]) return;
+    if (feedback || answer === '' || !questions[qIdx]) return;
     const q = questions[qIdx];
     const correct = parseInt(answer) === q.a * q.b;
-    const time = Date.now() - startTime - results.reduce((s, r) => s + r.time, 0);
+    const time = Date.now() - questionStart.current;
+    setElapsed(time);
 
     const newResults = [...results, { a: q.a, b: q.b, correct, time, given: parseInt(answer) }];
     setResults(newResults);
+    setFeedback(correct ? 'correct' : 'incorrect');
 
     updateStudent(s => {
       const k = factKey(q.a, q.b);
@@ -525,25 +478,35 @@ function QuizMode({ student, updateStudent }) {
       s.progress[k2] = { ...p };
     });
 
-    if (qIdx + 1 >= questions.length) {
-      setPhase('results');
-      clearInterval(timerRef.current);
-    } else {
-      setQIdx(qIdx + 1);
-      setAnswer('');
-      setTimeout(() => inputRef.current?.focus(), 50);
-    }
+    advanceTimer.current = setTimeout(() => {
+      setFeedback(null);
+      if (qIdx + 1 >= questions.length) {
+        setPhase('results');
+      } else {
+        setQIdx(qIdx + 1);
+        setAnswer('');
+        questionStart.current = Date.now();
+        setElapsed(0);
+        setTimeout(() => inputRef.current?.focus(), 50);
+      }
+    }, correct ? 800 : 1600);
   };
 
   if (phase === 'setup') {
     return (
-      <div>
-        <h2 className="screen-title">Quiz Time</h2>
-        <div style={{ textAlign: 'center' }}>
-          <p style={{ color: 'var(--text-light)', marginBottom: 20, fontWeight: 600 }}>
-            8 quick questions mixing what you know with what you're learning
+      <div className="quiz-container">
+        <div className="quiz-hero">
+          <div className="quiz-hero-badge">⚡</div>
+          <h2 className="quiz-hero-title">Quiz Time!</h2>
+          <p className="quiz-hero-text">
+            {QUIZ_LENGTH} quick questions mixing what you know with what you're learning
           </p>
-          <button className="btn btn-primary" onClick={startQuiz}>Start Quiz</button>
+          <div className="quiz-hero-pills">
+            <span className="quiz-pill">🎯 {QUIZ_LENGTH} questions</span>
+            <span className="quiz-pill">⏱️ Beat the clock</span>
+            <span className="quiz-pill">🔥 Build streaks</span>
+          </div>
+          <button className="btn quiz-big-btn" onClick={startQuiz}>Start Quiz →</button>
         </div>
       </div>
     );
@@ -552,32 +515,41 @@ function QuizMode({ student, updateStudent }) {
   if (phase === 'results') {
     const correctCount = results.filter(r => r.correct).length;
     const avgTime = (results.reduce((s, r) => s + r.time, 0) / results.length / 1000).toFixed(1);
+    const fastest = (Math.min(...results.map(r => r.time)) / 1000).toFixed(1);
+    const pct = Math.round((correctCount / results.length) * 100);
+    const msg = quizMessage(correctCount, results.length);
     return (
       <div className="quiz-container">
-        <h2 className="screen-title">Quiz Complete!</h2>
-        <div className="quiz-results card">
-          <div className="quiz-stats">
-            <div className="quiz-stat">
-              <div className="value" style={{ color: 'var(--success)' }}>{correctCount}/{results.length}</div>
-              <div className="label">Correct</div>
-            </div>
-            <div className="quiz-stat">
-              <div className="value" style={{ color: 'var(--primary)' }}>{avgTime}s</div>
-              <div className="label">Avg Time</div>
+        <div className="quiz-results-hero">
+          <div className="quiz-score-ring" style={{ '--pct': pct }}>
+            <div className="quiz-score-inner">
+              <span className="quiz-score-num">{correctCount}<span>/{results.length}</span></span>
+              <span className="quiz-score-label">correct</span>
             </div>
           </div>
+          <h2 className="quiz-results-title">{msg.emoji} {msg.text}</h2>
+          <div className="quiz-stats">
+            <div className="quiz-stat">
+              <div className="value">{avgTime}s</div>
+              <div className="label">Avg time</div>
+            </div>
+            <div className="quiz-stat">
+              <div className="value">{fastest}s</div>
+              <div className="label">Fastest</div>
+            </div>
+          </div>
+        </div>
+        <div className="quiz-result-list">
           {results.map((r, i) => (
-            <div key={i} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid var(--border)', fontWeight: 600, fontSize: '0.9rem' }}>
-              <span>{r.a} × {r.b} = {r.a * r.b}</span>
-              <span style={{ color: r.correct ? 'var(--success)' : 'var(--accent)' }}>
-                {r.correct ? '✓' : `✗ (you said ${r.given})`} — {(r.time / 1000).toFixed(1)}s
-              </span>
+            <div key={i} className={`quiz-result-row ${r.correct ? 'correct' : 'incorrect'}`}>
+              <span className="quiz-result-icon">{r.correct ? '✓' : '✗'}</span>
+              <span className="quiz-result-fact">{r.a} × {r.b} = <strong>{r.a * r.b}</strong></span>
+              {!r.correct && <span className="quiz-result-given">you said {r.given}</span>}
+              <span className="quiz-result-time">{(r.time / 1000).toFixed(1)}s</span>
             </div>
           ))}
-          <button className="btn btn-primary" style={{ marginTop: 20, width: '100%' }} onClick={() => setPhase('setup')}>
-            Try Again
-          </button>
         </div>
+        <button className="btn quiz-big-btn" onClick={startQuiz}>Play Again ↻</button>
       </div>
     );
   }
@@ -585,28 +557,41 @@ function QuizMode({ student, updateStudent }) {
   const q = questions[qIdx];
   return (
     <div className="quiz-container">
-      <h2 className="screen-title">Quiz</h2>
+      <div className="quiz-topbar">
+        <span className="quiz-count">Question {qIdx + 1} <span>of {questions.length}</span></span>
+        <span className="quiz-timer-pill">⏱️ {(elapsed / 1000).toFixed(1)}s</span>
+      </div>
       <div className="quiz-progress">
         {questions.map((_, i) => (
           <div key={i} className={`dot ${i < results.length ? (results[i].correct ? 'correct' : 'incorrect') : i === qIdx ? 'current' : ''}`} />
         ))}
       </div>
-      <div className="card quiz-question">
-        <div className="quiz-timer">{(elapsed / 1000).toFixed(1)}s</div>
-        <div className="fact">{q.a} × {q.b} = ?</div>
-        <div className="quiz-answer-input">
+      <div key={qIdx} className={`quiz-card ${feedback || ''}`}>
+        <div className="quiz-equation">
+          <span className="quiz-num">{q.a}</span>
+          <span className="quiz-op">×</span>
+          <span className="quiz-num">{q.b}</span>
+          <span className="quiz-op">=</span>
           <input
             ref={inputRef}
+            className="quiz-input"
             type="number"
             inputMode="numeric"
             value={answer}
             onChange={e => setAnswer(e.target.value)}
             onKeyDown={e => e.key === 'Enter' && submitAnswer()}
+            readOnly={!!feedback}
             placeholder="?"
             autoFocus
           />
-          <button className="btn btn-primary" onClick={submitAnswer}>→</button>
         </div>
+        <div className={`quiz-feedback ${feedback || ''}`}>
+          {feedback === 'correct' && 'Nice! 🎉'}
+          {feedback === 'incorrect' && <>Not quite — it's <strong>{q.a * q.b}</strong></>}
+        </div>
+        <button className="btn quiz-big-btn" onClick={submitAnswer} disabled={!!feedback || answer === ''}>
+          Check ✓
+        </button>
       </div>
     </div>
   );
