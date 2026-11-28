@@ -2,6 +2,8 @@
 
 A daily multiplication drill that targets the specific facts a student hasn't memorized yet, built for the students I tutor and used in weekly sessions.
 
+**Live app:** https://multiplication-mastery-alpha.vercel.app/
+
 ## Why I built it
 
 Most fact-practice apps drill every fact equally. My students usually know most of their facts and get stuck on a handful, so I wanted practice that finds those facts and spends the time there, with visual cues that help them stick.
